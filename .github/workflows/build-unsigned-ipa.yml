@@ -1,0 +1,111 @@
+name: Build unsigned iOS IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      playable:
+        description: Build with locally generated game code on a self-hosted Mac
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: ${{ !inputs.playable || github.event.repository.private }}
+    runs-on: ${{ inputs.playable && fromJSON('["self-hosted", "macOS", "ARM64", "wwhd-private"]') || fromJSON('["macos-15"]') }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Build the iPhone device app
+        env:
+          PLAYABLE: ${{ inputs.playable }}
+          WWHD_GEN_DIR: ${{ vars.WWHD_GEN_DIR }}
+          WWHD_IPA_DIR: ${{ vars.WWHD_IPA_DIR }}
+        run: |
+          if [[ ! -f runtime/src/ios/Info.plist.in || ! -f tools/ios/build-ipa.sh ]]; then
+            echo '::error::This ref lacks the CMake iOS target. Run this workflow from the ios-port branch.'
+            exit 1
+          fi
+
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+          cmake --version
+
+          if [[ "$PLAYABLE" == true ]]; then
+            if [[ "$WWHD_GEN_DIR" != /* || ! -f "$WWHD_GEN_DIR/table.c" || ! -f "$WWHD_GEN_DIR/imports.c" ]]; then
+              echo '::error::Set WWHD_GEN_DIR to the absolute path of the generated build/gen directory on the Mac runner.'
+              exit 1
+            fi
+            if [[ "$WWHD_IPA_DIR" != /* ]]; then
+              echo '::error::Set WWHD_IPA_DIR to an absolute output directory on the Mac runner.'
+              exit 1
+            fi
+            game_options=(-DWWHD_IOS_NO_GAME=OFF "-DGEN_DIR=$WWHD_GEN_DIR")
+          else
+            game_options=(-DWWHD_IOS_NO_GAME=ON)
+          fi
+
+          # Match the CMake generator and device settings used by tools/ios/build-ipa.sh.
+          build_dir="$RUNNER_TEMP/wwhd-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          cmake -S . -B "$build_dir" -G 'Unix Makefiles' \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_SYSROOT=iphoneos \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_EXE_LINKER_FLAGS=-Wl,-no_adhoc_codesign \
+            "${game_options[@]}"
+          cmake --build "$build_dir" --target wwhd --parallel "$(sysctl -n hw.ncpu)"
+
+      - name: Package and check the unsigned IPA
+        env:
+          PLAYABLE: ${{ inputs.playable }}
+          WWHD_IPA_DIR: ${{ vars.WWHD_IPA_DIR }}
+        run: |
+          build_dir="$RUNNER_TEMP/wwhd-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          app="$build_dir/WWHD.app"
+          test -x "$app/WWHD"
+          plutil -lint "$app/Info.plist"
+          xcrun lipo -verify_arch arm64 "$app/WWHD"
+          load_commands=$(xcrun otool -l "$app/WWHD")
+          if [[ "$load_commands" == *LC_CODE_SIGNATURE* || -e "$app/_CodeSignature" || -e "$app/embedded.mobileprovision" ]]; then
+            echo '::error::Expected an unsigned iOS app bundle.'
+            exit 1
+          fi
+
+          mkdir -p "$build_dir/stage/Payload"
+          ditto "$app" "$build_dir/stage/Payload/WWHD.app"
+          if [[ "$PLAYABLE" == true ]]; then
+            ipa="$build_dir/WindWakerHD-unsigned.ipa"
+          else
+            printf '%s\n' 'WWHD_IOS_UI_PREVIEW=1' > "$build_dir/stage/Payload/WWHD.app/env.txt"
+            ipa="$build_dir/WindWakerHD-UI-Preview-unsigned.ipa"
+          fi
+
+          (cd "$build_dir/stage" && zip -qry -1 "$ipa" Payload)
+          unzip -tq "$ipa"
+          unzip -Z1 "$ipa" | grep -Fx 'Payload/WWHD.app/WWHD'
+
+          if [[ "$PLAYABLE" == true ]]; then
+            mkdir -p "$WWHD_IPA_DIR"
+            local_ipa="WindWakerHD-unsigned-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.ipa"
+            mv "$ipa" "$WWHD_IPA_DIR/$local_ipa"
+            printf 'Saved `%s` in `WWHD_IPA_DIR` on the Mac runner.\n' "$local_ipa" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload the unsigned preview IPA
+        if: ${{ !inputs.playable }}
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ runner.temp }}/wwhd-${{ github.run_id }}-${{ github.run_attempt }}/WindWakerHD-UI-Preview-unsigned.ipa
+          archive: false
+          if-no-files-found: error
