@@ -75,7 +75,7 @@ jobs:
           app="$build_dir/WWHD.app"
           test -x "$app/WWHD"
           plutil -lint "$app/Info.plist"
-          xcrun lipo -verify_arch arm64 "$app/WWHD"
+          xcrun lipo "$app/WWHD" -verify_arch arm64
           load_commands=$(xcrun otool -l "$app/WWHD")
           if [[ "$load_commands" == *LC_CODE_SIGNATURE* || -e "$app/_CodeSignature" || -e "$app/embedded.mobileprovision" ]]; then
             echo '::error::Expected an unsigned iOS app bundle.'
