@@ -14,7 +14,7 @@ permissions:
 jobs:
   build:
     if: ${{ !inputs.playable || github.event.repository.private }}
-    runs-on: ${{ inputs.playable && fromJSON('["self-hosted", "macOS", "ARM64", "wwhd-private"]') || fromJSON('["macos-15"]') }}
+    runs-on: ${{ inputs.playable && fromJSON('["self-hosted", "macOS", "ARM64", "wwhd-private"]') || fromJSON('["macos-15-intel"]') }}
     timeout-minutes: 45
     defaults:
       run:
